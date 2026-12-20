@@ -1,1 +1,11 @@
 dist/
+
+# MCP Registry publisher credentials (never commit)
+.mcpregistry_github_token
+.mcpregistry_registry_token
+mcp-publisher.exe
+
+# Python
+__pycache__/
+*.pyc
+.venv/
