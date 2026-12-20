@@ -26,7 +26,7 @@ This MCP server provides tools to calculate various Jewish prayer times and astr
 2. **zmanim_get_shema_times** - Get latest times for reciting the morning Shema (GR"A and MG"A opinions)
 3. **zmanim_get_tefila_times** - Get latest times for morning prayer/Shacharis (GR"A and MG"A opinions)
 4. **zmanim_get_mincha_times** - Get times for afternoon prayer including Mincha Gedola, Mincha Ketana, and Plag HaMincha
-5. **zmanim_get_shabbat_times** - Get Shabbat candle lighting and Havdalah times
+5. **zmanim_get_shabbat_times** - Get Friday candle lighting and Saturday-night Havdalah for the Shabbat of a given week
 6. **zmanim_get_daily_times** - Get a comprehensive set of all daily zmanim
 
 ### Key Features
@@ -36,11 +36,14 @@ This MCP server provides tools to calculate various Jewish prayer times and astr
 - ✅ Support for any global location with latitude/longitude
 - ✅ Timezone-aware calculations
 - ✅ Optional date specification (defaults to today)
-- ✅ Multiple output formats (Markdown and JSON)
+- ✅ Typed structured output (MCP `outputSchema`) on every tool, plus Markdown or JSON text
 - ✅ Customizable candle lighting offset
-- ✅ Comprehensive error handling
+- ✅ Clear validation errors for bad time zones, dates and coordinates
+- ✅ Pure local calculation: no network access, no API keys
 
 ## Installation
+
+Requires Python 3.11+ (FastMCP 4.2).
 
 ### Via PyPI (Recommended)
 ```bash
@@ -148,21 +151,25 @@ The server supports calculations according to different halachic authorities:
 Human-readable format with clear headers and organized sections, perfect for display.
 
 ### JSON Format
-Machine-readable structured data including ISO 8601 timestamps, suitable for programmatic use.
+The same data as the structured content, as JSON text.
+
+### Structured content
+Every tool always returns MCP structured content matching its declared `outputSchema`. Times are ISO 8601 strings with the location's UTC offset (e.g. `2026-12-25T16:16:04-05:00`), or `null` when the time does not occur on that date (polar day or night).
 
 ## Input Parameters
 
 All tools accept the following parameters:
 
-- **location** (required): Name of the location (e.g., "New York, NY")
+- **location** (required): Display label for the place (e.g., "New York, NY"). It is not geocoded; the calculation uses latitude and longitude
 - **latitude** (required): Latitude in decimal degrees (-90 to 90)
 - **longitude** (required): Longitude in decimal degrees (-180 to 180)
 - **time_zone** (required): IANA timezone identifier (e.g., "America/New_York")
-- **date** (optional): Date in YYYY-MM-DD format (defaults to today)
+- **date** (optional): Date in YYYY-MM-DD format (defaults to today in the location's time zone)
 - **response_format** (optional): "markdown" or "json" (defaults to markdown)
 
-For Shabbat times, there's an additional parameter:
-- **candle_lighting_offset** (optional): Minutes before sunset (1-60, default 18)
+For Shabbat times:
+- **date** is any day of the week wanted: the tool returns the Shabbat starting on the Friday on or after it (or the current Shabbat if the date is a Saturday)
+- **candle_lighting_offset** (optional): Minutes before Friday sunset (1-60, default 18)
 
 ## Technical Details
 
@@ -173,9 +180,10 @@ For Shabbat times, there's an additional parameter:
 - Elevation can be incorporated in calculations
 
 ### Dependencies
-- **fastmcp**: Standalone FastMCP framework
+- **fastmcp** (4.2+): Standalone FastMCP framework
 - **zmanim**: Python port of KosherJava zmanim library
-- **pydantic**: Input validation and data modeling
+- **pydantic** (2.12+): Input validation and output schemas
+- **python-dateutil**: Time zone resolution
 
 ## Common Location Examples
 
@@ -199,7 +207,7 @@ For Shabbat times, there's an additional parameter:
 4. Restart your MCP client after configuration changes
 
 ### Times showing as "N/A"
-This typically occurs for locations near the poles where the sun doesn't rise or set on certain days. The calculations handle this gracefully by returning "N/A".
+This occurs for locations near the poles where the sun doesn't rise or set on certain days. Markdown shows "N/A" and structured content returns `null` for those times.
 
 ### Timezone errors
 Ensure you're using valid IANA timezone identifiers. You can find a list at: https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
