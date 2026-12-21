@@ -23,11 +23,13 @@ try:
     from zmanim_mcp.location import (
         LocationSource, ResolvedLocation, resolve_location,
     )
+    from zmanim_mcp import opinions
 except ImportError:  # loaded by file path, e.g. a host running `server.py:mcp` without installing the package
     from _version import __version__
     from location import (
         LocationSource, ResolvedLocation, resolve_location,
     )
+    import opinions
 
 mcp = FastMCP(
     "zmanim_mcp",
@@ -41,11 +43,12 @@ mcp = FastMCP(
         "tool says so: then ask the user for a city or postal code, never for coordinates or a time "
         "zone. Check that the resolved `location` in the result is the place the user meant. "
         "Use zmanim_get_daily_times for a full day's schedule, "
-        "zmanim_get_shabbat_times for candle lighting and Havdalah, "
-        "and the narrower tools when only one kind of time is asked for. "
-        "Where halachic opinions differ (MG\"A vs GR\"A), results label "
-        "each one: present the opinion matching the user's custom, or all of them if it is "
-        "unknown. Do not choose an opinion for the user."
+        "zmanim_get_shabbat_times for candle lighting and Havdalah, zmanim_get_bein_hashmashos "
+        "for twilight, and the narrower tools when only one kind of time is asked for. "
+        "Where halachic opinions differ, results list each one with its rule (e.g. '72 minutes "
+        "after sunset') and, where sourced, who holds it and the citation. Present the opinion "
+        "matching the user's custom, or all of them if it is unknown, and name each by its "
+        "`label`. Do not choose an opinion for the user or attribute one that has no attribution."
     ),
 )
 
@@ -175,19 +178,46 @@ class MinchaResult(LocationResult):
     sunset: ZmanTime = _time_field("Sunset, the usual latest time for Mincha.")
 
 
+class OpinionTime(BaseModel):
+    id: str = Field(description="Stable id of the opinion, e.g. 'tzeis_8_5_degrees'.")
+    label: str = Field(description="How to name it to the user: who holds it and the rule, or the rule alone if unattributed.")
+    rule: str = Field(description="How the time is computed, e.g. 'sun 8.5° below the horizon'.")
+    time: ZmanTime = _time_field("The time per this opinion.")
+    attributed_to: Optional[str] = Field(default=None, description="Who holds this opinion; null if not yet sourced.")
+    citation: Optional[str] = Field(default=None, description="Where it is stated; null if not yet sourced.")
+    notes: Optional[str] = Field(default=None, description="Custom or usage notes, if any.")
+
+
+class BeinHashmashosPeriod(BaseModel):
+    id: str = Field(description="Stable id of the opinion.")
+    label: str = Field(description="How to name it to the user.")
+    start: ZmanTime = _time_field("When bein hashmashos begins per this opinion.")
+    start_rule: str = Field(description="How the start is computed.")
+    end: ZmanTime = _time_field("When it ends (nightfall) per this opinion.")
+    end_rule: str = Field(description="How the end is computed.")
+    attributed_to: Optional[str] = Field(default=None, description="Who holds this opinion; null if not yet sourced.")
+    citation: Optional[str] = Field(default=None, description="Where it is stated; null if not yet sourced.")
+    notes: Optional[str] = Field(default=None, description="Custom or usage notes, if any.")
+
+
 class ShabbatResult(PlaceResult):
     friday: datetime.date = Field(description="Friday on which this Shabbat begins.")
     saturday: datetime.date = Field(description="Saturday on which this Shabbat ends.")
     candle_lighting_offset_minutes: int = Field(description="Minutes before Friday sunset used for candle lighting.")
     candle_lighting: ZmanTime = _time_field("Friday candle lighting time.")
     friday_sunset: ZmanTime = _time_field("Friday sunset, when Shabbat begins.")
-    havdalah: ZmanTime = _time_field("Saturday nightfall (tzeis, 72 minutes after sunset), when Shabbat ends.")
+    havdalah: list[OpinionTime] = Field(description="When Shabbat ends: Saturday nightfall, one entry per opinion.")
+
+
+class BeinHashmashosResult(LocationResult):
+    sunset: ZmanTime = _time_field("Sea-level sunset (shkiah).")
+    periods: list[BeinHashmashosPeriod] = Field(description="Start and end of bein hashmashos, one entry per opinion.")
 
 
 class DailyResult(LocationResult):
-    alos_hashachar: ZmanTime = _time_field("Dawn (alos hashachar), 72 minutes before sunrise.")
+    alos: list[OpinionTime] = Field(description="Dawn (alos hashachar), one entry per opinion.")
     sunrise: ZmanTime = _time_field("Sea-level sunrise.")
-    sof_zman_shema_mga: ZmanTime = _time_field("Latest Shema per the Magen Avraham.")
+    sof_zman_shema_mga: ZmanTime = _time_field("Latest Shema per the Magen Avraham (day from 72 minutes before sunrise to 72 after sunset).")
     sof_zman_shema_gra: ZmanTime = _time_field("Latest Shema per the GR\"A.")
     sof_zman_tefila_mga: ZmanTime = _time_field("Latest morning Amidah per the Magen Avraham.")
     sof_zman_tefila_gra: ZmanTime = _time_field("Latest morning Amidah per the GR\"A.")
@@ -196,7 +226,7 @@ class DailyResult(LocationResult):
     mincha_ketana: ZmanTime = _time_field("Mincha ketana.")
     plag_hamincha: ZmanTime = _time_field("Plag hamincha.")
     sunset: ZmanTime = _time_field("Sea-level sunset.")
-    tzeis_hakochavim: ZmanTime = _time_field("Nightfall (tzeis), 72 minutes after sunset.")
+    tzeis: list[OpinionTime] = Field(description="Nightfall (tzeis hakochavim), one entry per opinion.")
 
 
 # ============================================================================
@@ -211,6 +241,22 @@ def resolve_date(date: Optional[datetime.date], time_zone: str) -> datetime.date
 def make_calendar(loc: ResolvedLocation, date: datetime.date, candle_lighting_offset: int = 18) -> ZmanimCalendar:
     geo = GeoLocation(name=loc.name, latitude=loc.latitude, longitude=loc.longitude, time_zone=loc.time_zone)
     return ZmanimCalendar(candle_lighting_offset=candle_lighting_offset, geo_location=geo, date=date)
+
+
+def opinion_times(zman: str, cal: ZmanimCalendar) -> list[OpinionTime]:
+    """Every opinion for a zman, earliest first (times that do not occur go last)."""
+    items = [
+        OpinionTime(id=op.id, label=op.label, rule=op.rule, time=op.time(cal),
+                    attributed_to=op.attributed_to or None, citation=op.citation or None, notes=op.notes or None)
+        for op in opinions.for_zman(zman)
+    ]
+    return sorted(items, key=lambda o: (o.time is None, o.time.timestamp() if o.time else 0))
+
+
+def md_opinions(items: list[OpinionTime]) -> str:
+    return "".join(
+        f"- **{o.label}:** {fmt(o.time)}" + (f" ({o.citation})" if o.citation else "") + "\n" for o in items
+    )
 
 
 def fmt(dt: Optional[datetime.datetime]) -> str:
@@ -405,8 +451,9 @@ async def get_shabbat_times(
     """Get Friday candle lighting and Saturday-night Havdalah times for one Shabbat at a location.
 
     Finds the Shabbat for the given date (see the date parameter), so the caller need not work
-    out which Friday is meant. Havdalah is 72 minutes after Saturday sunset. Does not cover
-    Yom Tov.
+    out which Friday is meant. Havdalah is given once per nightfall opinion, each labeled
+    with its rule and, where sourced, who holds it. Present the one the user follows, or all.
+    Does not cover Yom Tov.
     """
     loc = await resolve_location(place, latitude, longitude, time_zone)
     start = resolve_date(date, loc.time_zone)
@@ -418,14 +465,15 @@ async def get_shabbat_times(
     r = ShabbatResult(**place_fields(loc), friday=friday, saturday=saturday,
                       candle_lighting_offset_minutes=candle_lighting_offset,
                       candle_lighting=fri.candle_lighting(), friday_sunset=fri.sunset(),
-                      havdalah=sat.tzais_72())
+                      havdalah=opinion_times("tzeis", sat))
     md = header("Shabbat Times", loc,
                 f"{friday.strftime('%A, %B %d')} to {saturday.strftime('%A, %B %d, %Y')}") + (
         f"\n- **Candle lighting (Friday):** {fmt(r.candle_lighting)} ({candle_lighting_offset} minutes before sunset)\n"
         f"- **Sunset (Shabbat begins):** {fmt(r.friday_sunset)}\n"
-        f"- **Havdalah (Saturday night):** {fmt(r.havdalah)} (72 minutes after sunset)\n\n"
-        "*Candle lighting customs vary by community; Jerusalem uses 40 minutes.*\n"
-    ) + polar_note(r.candle_lighting, r.havdalah)
+        "\n## Havdalah (Saturday night)\n\n" + md_opinions(r.havdalah) +
+        "\n*Candle lighting customs vary by community; Jerusalem uses 40 minutes. "
+        "Follow your community's custom for which Havdalah time to keep.*\n"
+    ) + polar_note(r.candle_lighting, *(o.time for o in r.havdalah))
     return respond(r, md, response_format)
 
 
@@ -445,25 +493,26 @@ async def get_daily_times(
     """Get the full day's zmanim for one location and date, from dawn to nightfall.
 
     Includes dawn, sunrise, latest Shema and Amidah (MG"A and GR"A), chatzos, the Mincha
-    times, sunset and nightfall. Use this for a day's schedule or when several times are
-    needed; it is a superset of the sunrise/sunset, Shema, tefila and Mincha tools. For
-    candle lighting and Havdalah use zmanim_get_shabbat_times.
+    times, sunset, and dawn and nightfall per each opinion. Use this for a day's schedule or
+    when several times are needed; it is a superset of the sunrise/sunset, Shema, tefila and
+    Mincha tools. For candle lighting and Havdalah use zmanim_get_shabbat_times; for the span
+    of twilight use zmanim_get_bein_hashmashos.
     """
     loc = await resolve_location(place, latitude, longitude, time_zone)
     day = resolve_date(date, loc.time_zone)
     cal = make_calendar(loc, day)
     r = DailyResult(
         **place_fields(loc), date=day,
-        alos_hashachar=cal.alos_72(), sunrise=cal.sunrise(),
+        alos=opinion_times("alos", cal), sunrise=cal.sunrise(),
         sof_zman_shema_mga=cal.sof_zman_shma_mga(), sof_zman_shema_gra=cal.sof_zman_shma_gra(),
         sof_zman_tefila_mga=cal.sof_zman_tfila_mga(), sof_zman_tefila_gra=cal.sof_zman_tfila_gra(),
         chatzos=cal.chatzos(), mincha_gedola=cal.mincha_gedola(), mincha_ketana=cal.mincha_ketana(),
         plag_hamincha=cal.plag_hamincha(), sunset=cal.sunset(),
-        tzeis_hakochavim=cal.tzais_72(),
+        tzeis=opinion_times("tzeis", cal),
     )
     md = header("Daily Zmanim", loc, day.strftime("%B %d, %Y")) + (
         "\n## Morning\n\n"
-        f"- **Alos HaShachar (dawn):** {fmt(r.alos_hashachar)} (72 minutes before sunrise)\n"
+        "### Alos HaShachar (dawn)\n\n" + md_opinions(r.alos) + "\n"
         f"- **Sunrise:** {fmt(r.sunrise)}\n"
         f"- **Latest Shema (MG\"A):** {fmt(r.sof_zman_shema_mga)}\n"
         f"- **Latest Shema (GR\"A):** {fmt(r.sof_zman_shema_gra)}\n"
@@ -476,8 +525,51 @@ async def get_daily_times(
         f"- **Plag HaMincha:** {fmt(r.plag_hamincha)}\n"
         "\n## Evening\n\n"
         f"- **Sunset:** {fmt(r.sunset)}\n"
-        f"- **Tzeis HaKochavim (nightfall):** {fmt(r.tzeis_hakochavim)} (72 minutes after sunset)\n"
-    ) + polar_note(r.alos_hashachar, r.sunrise, r.sunset, r.tzeis_hakochavim)
+        "\n### Tzeis HaKochavim (nightfall)\n\n" + md_opinions(r.tzeis)
+    ) + polar_note(r.sunrise, r.sunset, *(o.time for o in r.alos + r.tzeis))
+    return respond(r, md, response_format)
+
+
+@mcp.tool(
+    name="zmanim_get_bein_hashmashos",
+    annotations=ToolAnnotations(title="Get Bein Hashmashos (Twilight) Times", **READ_ONLY),
+    output_schema=BeinHashmashosResult.model_json_schema(),
+)
+async def get_bein_hashmashos(
+    place: Place = None,
+    latitude: Latitude = None,
+    longitude: Longitude = None,
+    time_zone: TimeZone = None,
+    date: CalculationDate = None,
+    response_format: OutputFormat = ResponseFormat.MARKDOWN,
+) -> ToolResult:
+    """Get the start and end of bein hashmashos (halachic twilight) after sunset, per each opinion.
+
+    Use this when the question is about twilight itself: when a day ends for a mitzvah, a
+    bris or a yahrzeit, or when the period of doubt begins and ends. Opinions can differ by
+    an hour, so return all of them unless the user's custom is known. For nightfall alongside
+    the rest of the day use zmanim_get_daily_times; for the end of Shabbat use
+    zmanim_get_shabbat_times.
+    """
+    loc = await resolve_location(place, latitude, longitude, time_zone)
+    day = resolve_date(date, loc.time_zone)
+    cal = make_calendar(loc, day)
+    periods = []
+    for op in opinions.for_zman("bein_hashmashos_start"):
+        end = opinions.OPINIONS[op.ends_with]
+        attribution = op.attributed_to or end.attributed_to
+        label = f"{attribution} ({op.rule} until {end.rule})" if attribution else f"{op.rule} until {end.rule}"
+        periods.append(BeinHashmashosPeriod(
+            id=op.id, label=label, start=op.time(cal), start_rule=op.rule, end=end.time(cal), end_rule=end.rule,
+            attributed_to=attribution or None, citation=op.citation or None, notes=op.notes or None,
+        ))
+    r = BeinHashmashosResult(**place_fields(loc), date=day, sunset=cal.sunset(), periods=periods)
+    md = header("Bein Hashmashos (Twilight)", loc, day.strftime("%B %d, %Y")) + (
+        f"\n**Sunset:** {fmt(r.sunset)}\n\n" + "".join(
+            f"- **{p.label}:** {fmt(p.start)} to {fmt(p.end)}" + (f" ({p.citation})" if p.citation else "") + "\n"
+            for p in r.periods
+        ) + "\n*Which opinion to follow depends on your community's custom; ask your rabbi.*\n"
+    ) + polar_note(r.sunset, *(t for p in r.periods for t in (p.start, p.end)))
     return respond(r, md, response_format)
 
 
