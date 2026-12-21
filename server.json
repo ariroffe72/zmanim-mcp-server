@@ -14,6 +14,22 @@
         "version": "0.4.0",
         "transport": {
             "type": "stdio"
-        }
+        },
+        "environmentVariables": [{
+            "name": "ZMANIM_DEFAULT_LOCATION",
+            "description": "Optional default location used when a question names no place: a city or postal code (e.g. 'Chicago, IL'), or coordinates for full privacy (e.g. '41.88, -87.62').",
+            "isRequired": false,
+            "isSecret": false
+        }]
+    }],
+    "remotes": [{
+        "type": "streamable-http",
+        "url": "https://principal-maroon-koi.fastmcp.app/mcp",
+        "headers": [{
+            "name": "X-Zmanim-Default-Location",
+            "description": "Optional default location used when a question names no place: a city or postal code (e.g. 'Chicago, IL'), or coordinates (e.g. '41.88, -87.62').",
+            "isRequired": false,
+            "isSecret": false
+        }]
     }]
 }

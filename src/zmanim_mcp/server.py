@@ -1,33 +1,51 @@
-"""Zmanim MCP server: Jewish prayer times (zmanim) for any location, computed locally."""
+"""Zmanim MCP server: Jewish prayer times (zmanim) for any location."""
 
 import datetime
-from importlib.metadata import PackageNotFoundError, version as _pkg_version
+import hashlib
+import json
 from enum import Enum
 from typing import Annotated, Optional
 
+import fastmcp
 from dateutil import tz
 from fastmcp import FastMCP
 from fastmcp.tools import ToolResult
 from mcp.types import ToolAnnotations
+from mcp_types.version import HANDSHAKE_PROTOCOL_VERSIONS, MODERN_PROTOCOL_VERSIONS
+from starlette.requests import Request
+from starlette.responses import Response
 from pydantic import AfterValidator, BaseModel, Field
 from zmanim.util.geo_location import GeoLocation
 from zmanim.zmanim_calendar import ZmanimCalendar
 
-
 try:
-    __version__ = _pkg_version("zmanim-mcp-server")
-except PackageNotFoundError:  # running from a source checkout
-    __version__ = "0.0.0"
+    from zmanim_mcp._version import __version__
+    from zmanim_mcp.location import (
+        LocationSource, ResolvedLocation, resolve_location,
+    )
+except ImportError:  # loaded by file path, e.g. a host running `server.py:mcp` without installing the package
+    from _version import __version__
+    from location import (
+        LocationSource, ResolvedLocation, resolve_location,
+    )
 
 mcp = FastMCP(
     "zmanim_mcp",
     version=__version__,
     instructions=(
-        "Calculates Jewish prayer times (zmanim) locally from coordinates; no network access. "
-        "Every tool needs latitude, longitude and an IANA time zone: resolve a place name to "
-        "these yourself before calling. Use zmanim_get_daily_times for a full day's schedule, "
-        "zmanim_get_shabbat_times for candle lighting and Havdalah, and the narrower tools "
-        "when only one kind of time is asked for."
+        "Calculates Jewish prayer times (zmanim) for any place. Pass the place as the user said it "
+        "(city, postal code, address or coordinates) in `place`, adding the country when you can "
+        "infer it; the server looks it up and infers the time zone. Prefer a reasonable guess over "
+        "a clarifying question: the result names the place used, so state it in your answer. If the user's location is already known from the conversation, use it. If "
+        "no place is given, the user's configured default location is used; if there is none, the "
+        "tool says so: then ask the user for a city or postal code, never for coordinates or a time "
+        "zone. Check that the resolved `location` in the result is the place the user meant. "
+        "Use zmanim_get_daily_times for a full day's schedule, "
+        "zmanim_get_shabbat_times for candle lighting and Havdalah, "
+        "and the narrower tools when only one kind of time is asked for. "
+        "Where halachic opinions differ (MG\"A vs GR\"A), results label "
+        "each one: present the opinion matching the user's custom, or all of them if it is "
+        "unknown. Do not choose an opinion for the user."
     ),
 )
 
@@ -51,36 +69,40 @@ def _validate_time_zone(value: str) -> str:
     return value
 
 
-LocationName = Annotated[
-    str,
+Place = Annotated[
+    Optional[str],
     Field(
         description=(
-            "Display label for the place, echoed back in the result (e.g. 'Jerusalem', "
-            "'New York, NY'). Not geocoded: the calculation uses latitude and longitude only."
+            "Where to calculate for, as the user said it: a city ('Chicago, IL'), a postal code with "
+            "its country ('10001, USA'), an address, or coordinates ('41.88, -87.62' or "
+            "'42°00'31\"N 87°42'04\"W'). Add the country you can infer: a bare postal code exists in "
+            "many countries, so pass '11598, USA', not '11598'. Don't ask the user just to confirm "
+            "the country; the result names the place used. Omit to use the user's default location, if one is configured. Coordinates "
+            "are used as given; names are looked up via OpenStreetMap."
         ),
         min_length=1,
-        max_length=100,
+        max_length=200,
     ),
 ]
 Latitude = Annotated[
-    float,
-    Field(description="Latitude in decimal degrees, north positive (e.g. 40.7128 for New York).", ge=-90.0, le=90.0),
+    Optional[float],
+    Field(description="Alternative to place: latitude in decimal degrees, north positive. Give with longitude.", ge=-90.0, le=90.0),
 ]
 Longitude = Annotated[
-    float,
-    Field(description="Longitude in decimal degrees, east positive (e.g. -74.0060 for New York).", ge=-180.0, le=180.0),
+    Optional[float],
+    Field(description="Alternative to place: longitude in decimal degrees, east positive. Give with latitude.", ge=-180.0, le=180.0),
 ]
 TimeZone = Annotated[
-    str,
+    Optional[str],
     Field(
-        description="IANA time zone of the location (e.g. 'America/New_York', 'Asia/Jerusalem'). Times are returned in this zone.",
+        description="IANA time zone (e.g. 'America/Chicago'). Usually omit: it is inferred from the location.",
         min_length=1,
     ),
-    AfterValidator(_validate_time_zone),
+    AfterValidator(lambda v: v if v is None else _validate_time_zone(v)),
 ]
 CalculationDate = Annotated[
     Optional[datetime.date],
-    Field(description="Date to calculate for, YYYY-MM-DD. Defaults to today's date in the given time zone."),
+    Field(description="Date to calculate for, YYYY-MM-DD. Defaults to today's date at the location."),
 ]
 OutputFormat = Annotated[
     ResponseFormat,
@@ -95,7 +117,8 @@ CandleLightingOffset = Annotated[
     ),
 ]
 
-READ_ONLY = dict(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
+# open_world_hint: place names are looked up with an external geocoder.
+READ_ONLY = dict(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True)
 
 ZmanTime = Optional[datetime.datetime]
 
@@ -111,10 +134,22 @@ def _time_field(description: str):
 # Output models
 # ============================================================================
 
-class LocationResult(BaseModel):
-    location: str = Field(description="The location label that was passed in.")
-    date: datetime.date = Field(description="Date the times were calculated for.")
+class PlaceResult(BaseModel):
+    location: str = Field(description="The place the times are for, as resolved. Check it is what the user meant.")
+    latitude: float = Field(description="Latitude used for the calculation.")
+    longitude: float = Field(description="Longitude used for the calculation.")
     time_zone: str = Field(description="IANA time zone the times are expressed in.")
+    location_source: LocationSource = Field(
+        description="How the location was determined: given coordinates, a place lookup, or the user's default location."
+    )
+    location_note: Optional[str] = Field(
+        default=None,
+        description="Set when the place was ambiguous and a best guess was used; tell the user which place it is.",
+    )
+
+
+class LocationResult(PlaceResult):
+    date: datetime.date = Field(description="Date the times were calculated for.")
 
 
 class SunriseSunsetResult(LocationResult):
@@ -140,9 +175,7 @@ class MinchaResult(LocationResult):
     sunset: ZmanTime = _time_field("Sunset, the usual latest time for Mincha.")
 
 
-class ShabbatResult(BaseModel):
-    location: str = Field(description="The location label that was passed in.")
-    time_zone: str = Field(description="IANA time zone the times are expressed in.")
+class ShabbatResult(PlaceResult):
     friday: datetime.date = Field(description="Friday on which this Shabbat begins.")
     saturday: datetime.date = Field(description="Saturday on which this Shabbat ends.")
     candle_lighting_offset_minutes: int = Field(description="Minutes before Friday sunset used for candle lighting.")
@@ -175,9 +208,8 @@ def resolve_date(date: Optional[datetime.date], time_zone: str) -> datetime.date
     return date or datetime.datetime.now(tz.gettz(time_zone)).date()
 
 
-def make_calendar(location: str, latitude: float, longitude: float, time_zone: str,
-                  date: datetime.date, candle_lighting_offset: int = 18) -> ZmanimCalendar:
-    geo = GeoLocation(name=location, latitude=latitude, longitude=longitude, time_zone=time_zone)
+def make_calendar(loc: ResolvedLocation, date: datetime.date, candle_lighting_offset: int = 18) -> ZmanimCalendar:
+    geo = GeoLocation(name=loc.name, latitude=loc.latitude, longitude=loc.longitude, time_zone=loc.time_zone)
     return ZmanimCalendar(candle_lighting_offset=candle_lighting_offset, geo_location=geo, date=date)
 
 
@@ -185,8 +217,22 @@ def fmt(dt: Optional[datetime.datetime]) -> str:
     return dt.strftime("%I:%M %p").lstrip("0") if dt else "N/A"
 
 
-def header(title: str, location: str, date_text: str, time_zone: str) -> str:
-    return f"# {title}\n\n**Location:** {location}  \n**Date:** {date_text}  \n**Time zone:** {time_zone}\n"
+def place_fields(loc: ResolvedLocation) -> dict:
+    return dict(location=loc.name, latitude=loc.latitude, longitude=loc.longitude,
+                time_zone=loc.time_zone, location_source=loc.source, location_note=loc.note)
+
+
+SOURCE_NOTE = {
+    LocationSource.DEFAULT_LOCATION: " (your default location)",
+    LocationSource.PLACE_LOOKUP: "",
+    LocationSource.COORDINATES: "",
+}
+
+
+def header(title: str, loc: ResolvedLocation, date_text: str) -> str:
+    return (f"# {title}\n\n**Location:** {loc.name}{SOURCE_NOTE[loc.source]}  \n"
+            f"**Date:** {date_text}  \n**Time zone:** {loc.time_zone}\n"
+            + (f"\n> {loc.note}\n" if loc.note else ""))
 
 
 def respond(result: BaseModel, markdown: str, response_format: ResponseFormat) -> ToolResult:
@@ -212,10 +258,10 @@ def polar_note(*times: Optional[datetime.datetime]) -> str:
     output_schema=SunriseSunsetResult.model_json_schema(),
 )
 async def get_sunrise_sunset(
-    location: LocationName,
-    latitude: Latitude,
-    longitude: Longitude,
-    time_zone: TimeZone,
+    place: Place = None,
+    latitude: Latitude = None,
+    longitude: Longitude = None,
+    time_zone: TimeZone = None,
     date: CalculationDate = None,
     response_format: OutputFormat = ResponseFormat.MARKDOWN,
 ) -> ToolResult:
@@ -223,13 +269,14 @@ async def get_sunrise_sunset(
 
     Use this when only sunrise or sunset is asked for. For the halachic times built on them
     (dawn, Shema, chatzos, nightfall) use zmanim_get_daily_times instead.
-    Calculated locally with the NOAA algorithm; no network calls.
+    Calculated with the NOAA algorithm.
     """
-    day = resolve_date(date, time_zone)
-    cal = make_calendar(location, latitude, longitude, time_zone, day)
-    r = SunriseSunsetResult(location=location, date=day, time_zone=time_zone,
+    loc = await resolve_location(place, latitude, longitude, time_zone)
+    day = resolve_date(date, loc.time_zone)
+    cal = make_calendar(loc, day)
+    r = SunriseSunsetResult(**place_fields(loc), date=day,
                             sunrise=cal.sunrise(), sunset=cal.sunset())
-    md = header("Sunrise and Sunset", location, day.strftime("%B %d, %Y"), time_zone) + (
+    md = header("Sunrise and Sunset", loc, day.strftime("%B %d, %Y")) + (
         f"\n- **Sunrise:** {fmt(r.sunrise)}\n- **Sunset:** {fmt(r.sunset)}\n"
     ) + polar_note(r.sunrise, r.sunset)
     return respond(r, md, response_format)
@@ -241,10 +288,10 @@ async def get_sunrise_sunset(
     output_schema=ShemaResult.model_json_schema(),
 )
 async def get_shema_times(
-    location: LocationName,
-    latitude: Latitude,
-    longitude: Longitude,
-    time_zone: TimeZone,
+    place: Place = None,
+    latitude: Latitude = None,
+    longitude: Longitude = None,
+    time_zone: TimeZone = None,
     date: CalculationDate = None,
     response_format: OutputFormat = ResponseFormat.MARKDOWN,
 ) -> ToolResult:
@@ -254,11 +301,12 @@ async def get_shema_times(
     Use this when the question is only about Shema; for the latest Amidah use
     zmanim_get_tefila_times, and for a full day's schedule use zmanim_get_daily_times.
     """
-    day = resolve_date(date, time_zone)
-    cal = make_calendar(location, latitude, longitude, time_zone, day)
-    r = ShemaResult(location=location, date=day, time_zone=time_zone,
+    loc = await resolve_location(place, latitude, longitude, time_zone)
+    day = resolve_date(date, loc.time_zone)
+    cal = make_calendar(loc, day)
+    r = ShemaResult(**place_fields(loc), date=day,
                     sof_zman_shema_gra=cal.sof_zman_shma_gra(), sof_zman_shema_mga=cal.sof_zman_shma_mga())
-    md = header("Latest Time for Shema", location, day.strftime("%B %d, %Y"), time_zone) + (
+    md = header("Latest Time for Shema", loc, day.strftime("%B %d, %Y")) + (
         f"\n- **Magen Avraham (MG\"A):** {fmt(r.sof_zman_shema_mga)}\n"
         f"- **Vilna Gaon (GR\"A):** {fmt(r.sof_zman_shema_gra)}\n\n"
         "*The MG\"A time is earlier and more stringent.*\n"
@@ -272,10 +320,10 @@ async def get_shema_times(
     output_schema=TefilaResult.model_json_schema(),
 )
 async def get_tefila_times(
-    location: LocationName,
-    latitude: Latitude,
-    longitude: Longitude,
-    time_zone: TimeZone,
+    place: Place = None,
+    latitude: Latitude = None,
+    longitude: Longitude = None,
+    time_zone: TimeZone = None,
     date: CalculationDate = None,
     response_format: OutputFormat = ResponseFormat.MARKDOWN,
 ) -> ToolResult:
@@ -285,11 +333,12 @@ async def get_tefila_times(
     is only about Shacharis; for Shema use zmanim_get_shema_times, and for a full day's
     schedule use zmanim_get_daily_times.
     """
-    day = resolve_date(date, time_zone)
-    cal = make_calendar(location, latitude, longitude, time_zone, day)
-    r = TefilaResult(location=location, date=day, time_zone=time_zone,
+    loc = await resolve_location(place, latitude, longitude, time_zone)
+    day = resolve_date(date, loc.time_zone)
+    cal = make_calendar(loc, day)
+    r = TefilaResult(**place_fields(loc), date=day,
                      sof_zman_tefila_gra=cal.sof_zman_tfila_gra(), sof_zman_tefila_mga=cal.sof_zman_tfila_mga())
-    md = header("Latest Time for Shacharis (Tefila)", location, day.strftime("%B %d, %Y"), time_zone) + (
+    md = header("Latest Time for Shacharis (Tefila)", loc, day.strftime("%B %d, %Y")) + (
         f"\n- **Magen Avraham (MG\"A):** {fmt(r.sof_zman_tefila_mga)}\n"
         f"- **Vilna Gaon (GR\"A):** {fmt(r.sof_zman_tefila_gra)}\n\n"
         "*The MG\"A time is earlier and more stringent.*\n"
@@ -303,10 +352,10 @@ async def get_tefila_times(
     output_schema=MinchaResult.model_json_schema(),
 )
 async def get_mincha_times(
-    location: LocationName,
-    latitude: Latitude,
-    longitude: Longitude,
-    time_zone: TimeZone,
+    place: Place = None,
+    latitude: Latitude = None,
+    longitude: Longitude = None,
+    time_zone: TimeZone = None,
     date: CalculationDate = None,
     response_format: OutputFormat = ResponseFormat.MARKDOWN,
 ) -> ToolResult:
@@ -315,13 +364,14 @@ async def get_mincha_times(
     Use this when the question is about when Mincha can be prayed. Seasonal hours follow
     the GR"A (sunrise to sunset). For a full day's schedule use zmanim_get_daily_times.
     """
-    day = resolve_date(date, time_zone)
-    cal = make_calendar(location, latitude, longitude, time_zone, day)
-    r = MinchaResult(location=location, date=day, time_zone=time_zone,
+    loc = await resolve_location(place, latitude, longitude, time_zone)
+    day = resolve_date(date, loc.time_zone)
+    cal = make_calendar(loc, day)
+    r = MinchaResult(**place_fields(loc), date=day,
                      chatzos=cal.chatzos(), mincha_gedola=cal.mincha_gedola(),
                      mincha_ketana=cal.mincha_ketana(), plag_hamincha=cal.plag_hamincha(),
                      sunset=cal.sunset())
-    md = header("Mincha (Afternoon Prayer) Times", location, day.strftime("%B %d, %Y"), time_zone) + (
+    md = header("Mincha (Afternoon Prayer) Times", loc, day.strftime("%B %d, %Y")) + (
         f"\n- **Chatzos (midday):** {fmt(r.chatzos)}\n"
         f"- **Mincha Gedola (earliest):** {fmt(r.mincha_gedola)}\n"
         f"- **Mincha Ketana (preferred earliest):** {fmt(r.mincha_ketana)}\n"
@@ -337,10 +387,10 @@ async def get_mincha_times(
     output_schema=ShabbatResult.model_json_schema(),
 )
 async def get_shabbat_times(
-    location: LocationName,
-    latitude: Latitude,
-    longitude: Longitude,
-    time_zone: TimeZone,
+    place: Place = None,
+    latitude: Latitude = None,
+    longitude: Longitude = None,
+    time_zone: TimeZone = None,
     date: Annotated[
         Optional[datetime.date],
         Field(description=(
@@ -355,21 +405,22 @@ async def get_shabbat_times(
     """Get Friday candle lighting and Saturday-night Havdalah times for one Shabbat at a location.
 
     Finds the Shabbat for the given date (see the date parameter), so the caller need not work
-    out which Friday is meant. Havdalah is nightfall 72 minutes after Saturday sunset; some
-    communities end Shabbat earlier. Does not cover Yom Tov.
+    out which Friday is meant. Havdalah is 72 minutes after Saturday sunset. Does not cover
+    Yom Tov.
     """
-    start = resolve_date(date, time_zone)
+    loc = await resolve_location(place, latitude, longitude, time_zone)
+    start = resolve_date(date, loc.time_zone)
     # weekday(): Friday == 4, Saturday == 5
     friday = start - datetime.timedelta(days=1) if start.weekday() == 5 else start + datetime.timedelta(days=(4 - start.weekday()) % 7)
     saturday = friday + datetime.timedelta(days=1)
-    fri = make_calendar(location, latitude, longitude, time_zone, friday, candle_lighting_offset)
-    sat = make_calendar(location, latitude, longitude, time_zone, saturday)
-    r = ShabbatResult(location=location, time_zone=time_zone, friday=friday, saturday=saturday,
+    fri = make_calendar(loc, friday, candle_lighting_offset)
+    sat = make_calendar(loc, saturday)
+    r = ShabbatResult(**place_fields(loc), friday=friday, saturday=saturday,
                       candle_lighting_offset_minutes=candle_lighting_offset,
                       candle_lighting=fri.candle_lighting(), friday_sunset=fri.sunset(),
                       havdalah=sat.tzais_72())
-    md = header("Shabbat Times", location,
-                f"{friday.strftime('%A, %B %d')} to {saturday.strftime('%A, %B %d, %Y')}", time_zone) + (
+    md = header("Shabbat Times", loc,
+                f"{friday.strftime('%A, %B %d')} to {saturday.strftime('%A, %B %d, %Y')}") + (
         f"\n- **Candle lighting (Friday):** {fmt(r.candle_lighting)} ({candle_lighting_offset} minutes before sunset)\n"
         f"- **Sunset (Shabbat begins):** {fmt(r.friday_sunset)}\n"
         f"- **Havdalah (Saturday night):** {fmt(r.havdalah)} (72 minutes after sunset)\n\n"
@@ -384,10 +435,10 @@ async def get_shabbat_times(
     output_schema=DailyResult.model_json_schema(),
 )
 async def get_daily_times(
-    location: LocationName,
-    latitude: Latitude,
-    longitude: Longitude,
-    time_zone: TimeZone,
+    place: Place = None,
+    latitude: Latitude = None,
+    longitude: Longitude = None,
+    time_zone: TimeZone = None,
     date: CalculationDate = None,
     response_format: OutputFormat = ResponseFormat.MARKDOWN,
 ) -> ToolResult:
@@ -398,17 +449,19 @@ async def get_daily_times(
     needed; it is a superset of the sunrise/sunset, Shema, tefila and Mincha tools. For
     candle lighting and Havdalah use zmanim_get_shabbat_times.
     """
-    day = resolve_date(date, time_zone)
-    cal = make_calendar(location, latitude, longitude, time_zone, day)
+    loc = await resolve_location(place, latitude, longitude, time_zone)
+    day = resolve_date(date, loc.time_zone)
+    cal = make_calendar(loc, day)
     r = DailyResult(
-        location=location, date=day, time_zone=time_zone,
+        **place_fields(loc), date=day,
         alos_hashachar=cal.alos_72(), sunrise=cal.sunrise(),
         sof_zman_shema_mga=cal.sof_zman_shma_mga(), sof_zman_shema_gra=cal.sof_zman_shma_gra(),
         sof_zman_tefila_mga=cal.sof_zman_tfila_mga(), sof_zman_tefila_gra=cal.sof_zman_tfila_gra(),
         chatzos=cal.chatzos(), mincha_gedola=cal.mincha_gedola(), mincha_ketana=cal.mincha_ketana(),
-        plag_hamincha=cal.plag_hamincha(), sunset=cal.sunset(), tzeis_hakochavim=cal.tzais_72(),
+        plag_hamincha=cal.plag_hamincha(), sunset=cal.sunset(),
+        tzeis_hakochavim=cal.tzais_72(),
     )
-    md = header("Daily Zmanim", location, day.strftime("%B %d, %Y"), time_zone) + (
+    md = header("Daily Zmanim", loc, day.strftime("%B %d, %Y")) + (
         "\n## Morning\n\n"
         f"- **Alos HaShachar (dawn):** {fmt(r.alos_hashachar)} (72 minutes before sunrise)\n"
         f"- **Sunrise:** {fmt(r.sunrise)}\n"
@@ -426,6 +479,67 @@ async def get_daily_times(
         f"- **Tzeis HaKochavim (nightfall):** {fmt(r.tzeis_hakochavim)} (72 minutes after sunset)\n"
     ) + polar_note(r.alos_hashachar, r.sunrise, r.sunset, r.tzeis_hakochavim)
     return respond(r, md, response_format)
+
+
+# ============================================================================
+# Server Card (MCP extension io.modelcontextprotocol/server-card, SEP-2127)
+# Served at <streamable-http-url>/server-card when running over HTTP.
+# ============================================================================
+
+SERVER_CARD_MEDIA_TYPE = "application/mcp-server-card+json"
+SERVER_CARD_CORS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET",
+    "Access-Control-Allow-Headers": "Content-Type, If-None-Match",
+    "Access-Control-Expose-Headers": "ETag",
+}
+
+
+def build_server_card(mcp_url: str) -> dict:
+    """The Server Card for this server, pointing at the given streamable-HTTP URL."""
+    return {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json",
+        "name": "io.github.ariroffe72/zmanim-mcp-server",
+        "title": "Zmanim MCP Server",
+        "version": __version__,
+        "description": "Jewish prayer times (zmanim) for any location, with each halachic opinion labeled.",
+        "websiteUrl": "https://github.com/ariroffe72/zmanim-mcp-server",
+        "repository": {"url": "https://github.com/ariroffe72/zmanim-mcp-server", "source": "github"},
+        "remotes": [{
+            "type": "streamable-http",
+            "url": mcp_url,
+            "headers": [{
+                "name": "X-Zmanim-Default-Location",
+                "description": (
+                    "Optional default location used when a question names no place: a city or "
+                    "postal code, or coordinates."
+                ),
+                "isRequired": False,
+                "isSecret": False,
+            }],
+            "supportedProtocolVersions": [*HANDSHAKE_PROTOCOL_VERSIONS, *MODERN_PROTOCOL_VERSIONS],
+        }],
+    }
+
+
+def _public_mcp_url(request: Request) -> str:
+    """The streamable-HTTP URL as the client sees it, honoring proxy headers."""
+    scheme = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
+    host = request.headers.get("x-forwarded-host", request.headers.get("host", request.url.netloc)).split(",")[0].strip()
+    path = request.url.path.removesuffix("/server-card")
+    return f"{scheme}://{host}{path}"
+
+
+@mcp.custom_route(f"{fastmcp.settings.streamable_http_path.rstrip('/')}/server-card", methods=["GET", "OPTIONS"])
+async def server_card(request: Request) -> Response:
+    if request.method == "OPTIONS":
+        return Response(status_code=204, headers=SERVER_CARD_CORS)
+    body = json.dumps(build_server_card(_public_mcp_url(request)), indent=2).encode()
+    etag = '"' + hashlib.sha256(body).hexdigest()[:32] + '"'
+    headers = {**SERVER_CARD_CORS, "ETag": etag, "Cache-Control": "public, max-age=3600"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return Response(body, media_type=SERVER_CARD_MEDIA_TYPE, headers=headers)
 
 
 def main():

@@ -33,25 +33,37 @@ This MCP server provides tools to calculate various Jewish prayer times and astr
 
 - ✅ Support for multiple halachic opinions (GR"A, MG"A)
 - ✅ Accurate NOAA-based astronomical calculations
-- ✅ Support for any global location with latitude/longitude
-- ✅ Timezone-aware calculations
+- ✅ Any place on Earth: say it the way you would (city, postal code, address) or give coordinates
+- ✅ Optional default location, so everyday questions need no location at all
+- ✅ Time zone inferred automatically from the location
 - ✅ Optional date specification (defaults to today)
 - ✅ Typed structured output (MCP `outputSchema`) on every tool, plus Markdown or JSON text
 - ✅ Customizable candle lighting offset
 - ✅ Clear validation errors for bad time zones, dates and coordinates
-- ✅ Pure local calculation: no network access, no API keys
+- ✅ Run it locally for privacy and offline use, or use the hosted server with no install
+- ✅ No API keys; with coordinates, the local server makes no network calls
 
-## Installation
+## Two ways to use it: local or hosted
 
-Requires Python 3.11+ (FastMCP 4.2).
+The same server runs in two places. Pick the one that fits you:
 
-### Via PyPI (Recommended)
+| | **Local** (runs on your machine) | **Hosted** (remote URL) |
+|---|---|---|
+| **Privacy** | With coordinates, your location never leaves your computer | Your location is sent to the hosted server to compute times |
+| **Works offline** | Yes, with coordinates | No, needs internet |
+| **Setup** | Needs Python 3.11+ and `uvx` | Nothing to install: paste a URL |
+| **Updates** | Update the package yourself | Always the latest version |
+| **Best for** | Privacy, offline use, developers | Quick setup, web and mobile clients |
+
+Both expose the same tools and return the same times.
+
+### Option 1: Local (private, offline)
+
+Requires Python 3.11+.
+
 ```bash
-# For use with Claude Desktop or other MCP clients
 uvx zmanim-mcp-server
 ```
-
-### Claude Desktop Configuration
 
 Add to your `claude_desktop_config.json`:
 ```json
@@ -65,47 +77,86 @@ Add to your `claude_desktop_config.json`:
 }
 ```
 
+### Option 2: Hosted (no install)
+
+Connect any MCP client that supports remote servers (streamable HTTP) to:
+
+```
+https://principal-maroon-koi.fastmcp.app/mcp
+```
+
+In Claude, add it as a custom connector with that URL. In clients configured by JSON:
+```json
+{
+  "mcpServers": {
+    "zmanim": {
+      "type": "http",
+      "url": "https://principal-maroon-koi.fastmcp.app/mcp"
+    }
+  }
+}
+```
+
+The hosted server publishes an [MCP Server Card](https://github.com/modelcontextprotocol/experimental-ext-server-card) at `https://principal-maroon-koi.fastmcp.app/mcp/server-card` for client discovery.
+
+## Your location
+
+Just ask naturally. The assistant passes your place to the server as you said it:
+
+- A city: `Chicago, IL`, `Bnei Brak`, `Golders Green, London`
+- A postal code **with its country**: `10001, USA`, `M5V 3L9, Canada` or on its own (`11598`). The same code often exists in several countries, so the server picks the most likely one (the country of your default location, if set) and the answer names the place it used, so you can correct it
+- An address
+- Coordinates, in decimal (`41.88, -87.62`) or degrees/minutes/seconds (`42°00'31"N 87°42'04"W`)
+
+The time zone is worked out from the location; you never need to give it.
+
+**How place names are looked up:** coordinates are used as given and never leave the server. Place names are looked up with [OpenStreetMap's Nominatim](https://nominatim.org/) (only the place name is sent), then cached. For the most privacy, use coordinates.
+
+### Set a default location
+
+Most questions are about home. Set a default once and you can just ask "When does the fast end today?" The default can be a place name or coordinates (coordinates keep it fully private). A place named in the question always takes priority.
+
+**Local:** set the `ZMANIM_DEFAULT_LOCATION` environment variable:
+```json
+{
+  "mcpServers": {
+    "zmanim": {
+      "command": "uvx",
+      "args": ["zmanim-mcp-server"],
+      "env": { "ZMANIM_DEFAULT_LOCATION": "41.88, -87.62" }
+    }
+  }
+}
+```
+
+**Hosted:** send the `X-Zmanim-Default-Location` header, if your client supports custom headers:
+```json
+{
+  "mcpServers": {
+    "zmanim": {
+      "type": "http",
+      "url": "https://principal-maroon-koi.fastmcp.app/mcp",
+      "headers": { "X-Zmanim-Default-Location": "Chicago, IL" }
+    }
+  }
+}
+```
+
+**Advanced:** `ZMANIM_GEOCODER_URL` points place lookup at any Nominatim-compatible service (for example a self-hosted Nominatim, or a commercial provider with your key in the URL).
+
 ## Usage Examples
 
-### Get Sunrise and Sunset
-
 ```
-Get sunrise and sunset times for New York City today:
-- Location: New York, NY
-- Latitude: 40.7128
-- Longitude: -74.0060
-- Time Zone: America/New_York
+What time is the latest I can say Shema in Jerusalem tomorrow?
 ```
-
-### Get Latest Shema Times
-
 ```
-What time is the latest I can say Shema in Jerusalem?
-- Location: Jerusalem
-- Latitude: 31.7683
-- Longitude: 35.2137
-- Time Zone: Asia/Jerusalem
+When are candle lighting and Havdalah this week in Golders Green?
 ```
-
-### Get Shabbat Times
-
 ```
-Get Shabbat candle lighting and Havdalah times for Chicago this Friday:
-- Location: Chicago, IL
-- Latitude: 41.8781
-- Longitude: -87.6298
-- Time Zone: America/Chicago
-- Candle lighting offset: 18 minutes (can be customized)
+Give me all the zmanim for 10001, USA today.
 ```
-
-### Get Complete Daily Schedule
-
 ```
-Give me all the prayer times for London today:
-- Location: London
-- Latitude: 51.5074
-- Longitude: -0.1278
-- Time Zone: Europe/London
+When is nightfall tonight? (uses your default location)
 ```
 
 ## Zmanim Explained
@@ -158,18 +209,19 @@ Every tool always returns MCP structured content matching its declared `outputSc
 
 ## Input Parameters
 
-All tools accept the following parameters:
+All tools accept the following parameters, all optional:
 
-- **location** (required): Display label for the place (e.g., "New York, NY"). It is not geocoded; the calculation uses latitude and longitude
-- **latitude** (required): Latitude in decimal degrees (-90 to 90)
-- **longitude** (required): Longitude in decimal degrees (-180 to 180)
-- **time_zone** (required): IANA timezone identifier (e.g., "America/New_York")
-- **date** (optional): Date in YYYY-MM-DD format (defaults to today in the location's time zone)
-- **response_format** (optional): "markdown" or "json" (defaults to markdown)
+- **place**: Where to calculate for: a city, a postal code with its country, an address, or coordinates. Omit to use the default location
+- **latitude** / **longitude**: Alternative to `place`, in decimal degrees (give both)
+- **time_zone**: IANA time zone; normally omitted, since it is inferred from the location
+- **date**: Date in YYYY-MM-DD format (defaults to today at the location)
+- **response_format**: "markdown" or "json" (defaults to markdown)
 
 For Shabbat times:
 - **date** is any day of the week wanted: the tool returns the Shabbat starting on the Friday on or after it (or the current Shabbat if the date is a Saturday)
-- **candle_lighting_offset** (optional): Minutes before Friday sunset (1-60, default 18)
+- **candle_lighting_offset**: Minutes before Friday sunset (1-60, default 18)
+
+Every result includes the resolved `location`, `latitude`, `longitude`, `time_zone` and `location_source` (`coordinates`, `place_lookup` or `default_location`), so you can confirm which place the times are for.
 
 ## Technical Details
 
@@ -183,20 +235,9 @@ For Shabbat times:
 - **fastmcp** (4.2+): Standalone FastMCP framework
 - **zmanim**: Python port of KosherJava zmanim library
 - **pydantic** (2.12+): Input validation and output schemas
-- **python-dateutil**: Time zone resolution
-
-## Common Location Examples
-
-| Location | Latitude | Longitude | Timezone |
-|----------|----------|-----------|----------|
-| Jerusalem | 31.7683 | 35.2137 | Asia/Jerusalem |
-| New York | 40.7128 | -74.0060 | America/New_York |
-| Los Angeles | 34.0522 | -118.2437 | America/Los_Angeles |
-| London | 51.5074 | -0.1278 | Europe/London |
-| Paris | 48.8566 | 2.3522 | Europe/Paris |
-| Sydney | -33.8688 | 151.2093 | Australia/Sydney |
-| Toronto | 43.6532 | -79.3832 | America/Toronto |
-| Miami | 25.7617 | -80.1918 | America/New_York |
+- **python-dateutil**: Time zone handling
+- **tzfpy**: Offline time zone lookup from coordinates
+- **httpx2**: Place lookup requests
 
 ## Troubleshooting
 
@@ -209,8 +250,11 @@ For Shabbat times:
 ### Times showing as "N/A"
 This occurs for locations near the poles where the sun doesn't rise or set on certain days. Markdown shows "N/A" and structured content returns `null` for those times.
 
-### Timezone errors
-Ensure you're using valid IANA timezone identifiers. You can find a list at: https://en.wikipedia.org/wiki/List_of_tz_database_time_zones
+### Times are for the wrong place
+Every result names the place it used (`location`). If it's wrong, be more specific: add the state or country (`Springfield, MA`, `75004, France`), or give coordinates.
+
+### "Place lookup is unavailable"
+The place-name lookup service couldn't be reached. Coordinates (and places looked up before) still work.
 
 ## License
 
