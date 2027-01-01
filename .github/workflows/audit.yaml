@@ -1,0 +1,27 @@
+name: Dependency audit
+
+# Audits the lowest versions pyproject.toml allows. Auditing the newest ones
+# would miss a minimum that has since had a security advisory published.
+
+on:
+  schedule:
+    - cron: "0 13 * * 1"  # Mondays, 13:00 UTC
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Resolve lowest allowed versions
+        run: uv pip compile --python-version 3.11 --resolution lowest-direct pyproject.toml -o lowest.txt
+
+      - name: Audit
+        run: uvx pip-audit --no-deps --disable-pip -r lowest.txt
