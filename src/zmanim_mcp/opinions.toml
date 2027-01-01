@@ -1,0 +1,145 @@
+# Halachic opinions this server calculates.
+#
+# Each [[opinion]] is one position on when a zman falls. The tools return every opinion for
+# the zman asked about, each with its rule and, once filled in, who holds it and the source.
+# To add an opinion, add an entry; to change one, edit its numbers. No code changes needed.
+#
+# Fields
+#   id             unique, lowercase, letters/digits/underscores; never reuse a removed id
+#   zman           "alos"                   dawn (before sunrise)
+#                  "tzeis"                  nightfall (after sunset); also used for Havdalah
+#                  "bein_hashmashos_start"  start of twilight (after sunset); pair with ends_with
+#   method         "degrees"                sun this many degrees below the horizon
+#                  "minutes"                fixed clock minutes before sunrise / after sunset
+#                  "zmaniyos_minutes"       proportional minutes: 1/60 of a seasonal hour
+#                                           (sunrise to sunset divided by 12), so longer in summer
+#   value          the number of degrees or minutes
+#   ends_with      bein_hashmashos_start only: id of the tzeis opinion that ends this twilight
+#   attributed_to  who holds this opinion, as it should be shown to users. "" until sourced
+#   citation       where it is stated (sefer, siman, se'if; or teshuva). "" until sourced
+#   notes          optional: where it is customary, how it is usually applied, caveats
+#
+# Until attributed_to is filled in, the tools describe an opinion only by its rule
+# ("72 minutes after sunset"), never by a name.
+
+# ---------------------------------------------------------------------------
+# Alos hashachar (dawn)
+# ---------------------------------------------------------------------------
+
+[[opinion]]
+id = "alos_16_1_degrees"
+zman = "alos"
+method = "degrees"
+value = 16.1
+attributed_to = ""
+citation = ""
+notes = ""
+
+[[opinion]]
+id = "alos_72_minutes"
+zman = "alos"
+method = "minutes"
+value = 72
+attributed_to = ""
+citation = ""
+notes = "The MG\"A Shema and tefila times in this server count the day from this dawn to tzeis_72_minutes."
+
+[[opinion]]
+id = "alos_72_zmaniyos_minutes"
+zman = "alos"
+method = "zmaniyos_minutes"
+value = 72
+attributed_to = ""
+citation = ""
+notes = ""
+
+[[opinion]]
+id = "alos_90_minutes"
+zman = "alos"
+method = "minutes"
+value = 90
+attributed_to = ""
+citation = ""
+notes = ""
+
+# ---------------------------------------------------------------------------
+# Tzeis hakochavim (nightfall) and Havdalah
+# ---------------------------------------------------------------------------
+
+[[opinion]]
+id = "tzeis_5_95_degrees"
+zman = "tzeis"
+method = "degrees"
+value = 5.95
+attributed_to = ""
+citation = ""
+notes = ""
+
+[[opinion]]
+id = "tzeis_7_083_degrees"
+zman = "tzeis"
+method = "degrees"
+value = 7.083
+attributed_to = ""
+citation = ""
+notes = ""
+
+[[opinion]]
+id = "tzeis_8_5_degrees"
+zman = "tzeis"
+method = "degrees"
+value = 8.5
+attributed_to = ""   # PR #4 draft labeled this "Geonim"; needs a source
+citation = ""
+notes = ""
+
+[[opinion]]
+id = "tzeis_72_minutes"
+zman = "tzeis"
+method = "minutes"
+value = 72
+attributed_to = ""   # PR #4 draft labeled this "Rabbeinu Tam"; needs a source
+citation = ""
+notes = ""
+
+[[opinion]]
+id = "tzeis_72_zmaniyos_minutes"
+zman = "tzeis"
+method = "zmaniyos_minutes"
+value = 72
+attributed_to = ""
+citation = ""
+notes = ""
+
+[[opinion]]
+id = "tzeis_16_1_degrees"
+zman = "tzeis"
+method = "degrees"
+value = 16.1
+attributed_to = ""
+citation = ""
+notes = ""
+
+# ---------------------------------------------------------------------------
+# Bein hashmashos (twilight): start, and which tzeis ends it
+# ---------------------------------------------------------------------------
+
+[[opinion]]
+id = "bein_hashmashos_from_sunset"
+zman = "bein_hashmashos_start"
+method = "minutes"
+value = 0
+ends_with = "tzeis_8_5_degrees"
+attributed_to = ""   # PR #4 draft labeled this "Geonim / GR\"A"; needs a source
+citation = ""
+notes = ""
+
+[[opinion]]
+id = "bein_hashmashos_from_58_5_minutes"
+zman = "bein_hashmashos_start"
+method = "minutes"
+value = 58.5
+ends_with = "tzeis_72_minutes"
+attributed_to = ""   # PR #4 draft labeled this "Rabbeinu Tam"; needs a source
+citation = ""
+notes = ""

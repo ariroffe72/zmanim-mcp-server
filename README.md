@@ -28,6 +28,7 @@ This MCP server provides tools to calculate various Jewish prayer times and astr
 4. **zmanim_get_mincha_times** - Get times for afternoon prayer including Mincha Gedola, Mincha Ketana, and Plag HaMincha
 5. **zmanim_get_shabbat_times** - Get Friday candle lighting and Saturday-night Havdalah for the Shabbat of a given week
 6. **zmanim_get_daily_times** - Get a comprehensive set of all daily zmanim
+7. **zmanim_get_bein_hashmashos** - Get the start and end of bein hashmashos (twilight) per each opinion
 
 ### Key Features
 
@@ -163,7 +164,7 @@ When is nightfall tonight? (uses your default location)
 
 ### Morning Times
 
-- **Alos HaShachar (Dawn)**: First light, 72 minutes before sunrise
+- **Alos HaShachar (Dawn)**: First light. Given per each opinion (degrees or minutes before sunrise)
 - **Sunrise (Hanetz HaChama)**: When the sun rises above the horizon
 - **Sof Zman Krias Shema**: Latest time to recite the morning Shema
   - **GR"A**: 3 hours after sunrise
@@ -182,19 +183,32 @@ When is nightfall tonight? (uses your default location)
 ### Evening Times
 
 - **Sunset (Shkiah)**: When the sun sets below the horizon
-- **Tzeis HaKochavim**: Nightfall, when stars appear (72 minutes after sunset)
+- **Bein HaShmashos**: Twilight, the period of doubt between day and night. When it begins and ends is debated; each opinion is given
+- **Tzeis HaKochavim**: Nightfall, when stars appear. Given per each opinion (degrees or minutes after sunset)
 
 ### Shabbat & Holidays
 
 - **Candle Lighting**: Typically 18-40 minutes before sunset (varies by community)
-- **Havdalah**: When Shabbat ends, typically at Tzeis (72 minutes after sunset)
+- **Havdalah**: When Shabbat ends, at Saturday-night Tzeis. Given per each nightfall opinion; follow your community's custom
 
 ## Halachic Opinions
 
 The server supports calculations according to different halachic authorities:
 
 - **GR"A (Vilna Gaon)**: Calculates day from sunrise to sunset
-- **MG"A (Magen Avraham)**: Calculates day from dawn (72 minutes before sunrise) to nightfall
+- **MG"A (Magen Avraham)**: Calculates day from dawn (72 minutes before sunrise) to nightfall (72 minutes after sunset)
+
+Dawn, nightfall (and Havdalah) and bein hashmashos are given once per opinion. Opinions differ in how they measure:
+
+- **Degrees**: when the sun is a given number of degrees below the horizon (e.g. 8.5°)
+- **Fixed minutes**: clock minutes before sunrise or after sunset (e.g. 72 minutes)
+- **Proportional (zmaniyos) minutes**: minutes that scale with the length of the day (1/60 of a seasonal hour)
+
+Every result lists each opinion with its rule and, where sourced, who holds it and the citation, so you (or your AI assistant) can follow your own custom.
+
+### Adding or correcting an opinion
+
+The opinions live in one data file, [`src/zmanim_mcp/opinions.toml`](src/zmanim_mcp/opinions.toml). Each entry gives the zman, the method, the value, and who holds it with a citation. Contributions with sources are welcome. No code changes are needed, and the server checks the file when it starts.
 
 ## Response Formats
 
